@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Supjav
 // @namespace    gmspider
-// @version      2026.11.23.1
+// @version      2026.12.13.1
 // @description  Supjav GMSpider（兼容新版播放器 + 屏蔽广告/弹窗视频 + 厂牌分类）
 // @author       Luomo
 // @match        https://supjav.com/*
@@ -61,6 +61,13 @@
     // supjav 页面上的缩略图、广告图很多，WebView 全部下载会明显拖慢列表和详情。
     // Cloudflare 验证页不受影响（验证页上脚本什么都不改）。
     const LITE_PAGE = true;
+    // 低调模式：列表 / 详情 / 搜索页面上不改动浏览器的任何内置功能（网络请求、媒体播放、弹窗、CSP），
+    // 拿到数据后也不强行停止页面。Cloudflare 会在【正常页面】里运行检测脚本，检查这些内置功能有没有被改过，
+    // 并定时上报；被改过、或上报被掐断的 WebView 会被当成机器人，之后的列表 / 详情 / 播放就越来越常被拦下验证。
+    // 只在播放时才启用完整的广告/视频拦截（播放页一开始就被替换成播放器，Cloudflare 脚本不会在那里运行）。
+    const STEALTH = true;
+    // 列表 / 搜索页卡在 Cloudflare 验证上时，最多等多久（毫秒）就先返回（App 自己 60 秒就放弃）
+    const LIST_CHALLENGE_MS = 25000;
     // 等待页面的最长时间（毫秒），超时后用已有内容返回结果，避免 App 一直转圈
     const MAX_WAIT_MS = 30000;
     // Cloudflare 验证页最多等多久（毫秒），超过就返回结果，避免 App 永远转圈
@@ -281,6 +288,17 @@
         function install() {
             if (installed) return;
             installed = true;
+            // 低调模式下，非播放页面只做 DOM 层面的清理（删第三方脚本/广告 iframe/视频），不碰任何内置函数
+            if (STEALTH && GMSpiderArgs.fName !== "playerContent") {
+                const lmo = new MutationObserver(function (list) {
+                    for (const m of list) {
+                        const nodes = m.addedNodes;
+                        for (let i = 0; i < nodes.length; i++) handleNode(nodes[i]);
+                    }
+                });
+                lmo.observe(document, {childList: true, subtree: true});
+                return;
+            }
 
             // 1. 禁止弹窗/新窗口
             const fakeWin = function () {
@@ -1135,7 +1153,8 @@
         }
         // 验证页：等验证通过后页面自动刷新；但最多等 CHALLENGE_MAX_MS，避免 App 永远转圈
         if (challenge) {
-            if (elapsed > CHALLENGE_MAX_MS) sendResult({list: [], error: "cloudflare challenge timeout", msg: "supjav 需要先通过 Cloudflare 人机验证"});
+            if (elapsed > (fName === "detailContent" ? CHALLENGE_MAX_MS : LIST_CHALLENGE_MS))
+                sendResult({list: [], error: "cloudflare challenge timeout", msg: "supjav 需要先通过 Cloudflare 人机验证"});
             return;
         }
         if (!hasJq()) {
@@ -1201,8 +1220,9 @@
         }
         if (DEBUG && result && fName !== "detailContent") result._debug = pageDiag();
         sendResult(result);
-        // 列表/搜索/详情拿到数据后立即冻结页面，避免后台广告继续加载、拖慢 App
-        AdGuard.freeze(true);
+        // 列表/搜索/详情拿到数据后冻结页面，避免后台广告继续加载；
+        // 低调模式下不冻结：冻结会掐断 Cloudflare 检测脚本的上报，之后的请求更容易被拦下验证
+        if (!STEALTH) AdGuard.freeze(true);
     }
 
     // 1. 立即尝试（cached 模式的播放快速通道）
